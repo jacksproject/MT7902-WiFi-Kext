@@ -2825,12 +2825,21 @@ mwx_attach(struct device *parent, struct device *self, void *aux)
 	memset(ic->ic_ppe_thres, 0, sizeof(ic->ic_ppe_thres));	/* MCS map: mwx_preinit */
 	/* 160 MHz is MT7922 only (Linux: is_mt7922 in mt7921_init_he_caps and
 	 * mt7921_register_device); MT7921/MT7921K stay at 80 MHz. */
-	if (sc->sc_hwtype != MWX_HW_MT7922) {
+	/* Boot-arg mt7902-160=1 keeps the 160 MHz capabilities on the MT7902. */
+	{
+	int force160 = 0;
+	if (sc->sc_hwtype == MWX_HW_MT7902 &&
+	    PE_parse_boot_argn("mt7902-160", &force160, sizeof(force160)) && force160 != 0)
+		MWX_DEV_LOG(sc, "160 MHz forced on via boot-arg mt7902-160\n");
+	else
+		force160 = 0;
+	if (sc->sc_hwtype != MWX_HW_MT7922 && !force160) {
 		ic->ic_vhtcaps &= ~(IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK | IEEE80211_VHTCAP_SHORT_GI_160);
 		ic->ic_he_cap_elem.phy_cap_info[0] &= ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G;
 		ic->ic_he_cap_elem.phy_cap_info[4] &= ~IEEE80211_HE_PHY_CAP4_BEAMFORMEE_MAX_STS_ABOVE_80MHZ_4;
 		ic->ic_he_cap_elem.phy_cap_info[8] &= ~(IEEE80211_HE_PHY_CAP8_20MHZ_IN_160MHZ_HE_PPDU |
 		    IEEE80211_HE_PHY_CAP8_80MHZ_IN_160MHZ_HE_PPDU);
+	}
 	}
 
 #if NOTYET

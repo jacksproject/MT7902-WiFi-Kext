@@ -50,6 +50,7 @@ Add your regulatory country code in `config.plist -> NVRAM -> Add -> 7C436110-AB
 | :--- | :--- |
 | `mt7902-cc=XX` | Sets your ISO 3166 two-letter country/regulatory code (unlocks full 2.4 GHz & 5 GHz channels; without it, only common channels 1–11 and 36–64 are enabled). |
 | `-mt7902noverify` | Skips the strict macOS build-number check (for testing newer macOS Tahoe/Sequoia point releases; may kernel panic if `IO80211`/`Skywalk` layouts changed). |
+| `mt7902-160=1` | Advertises 160 MHz (VHT and HE) on the MT7902, which is off by default. |
 | `-mt7902nohe` | Disables Wi-Fi 6 (`802.11ax`) and connects in `802.11ac` mode. |
 | `-mt7902off` | Loads the radio driver only without starting the native macOS Wi-Fi layer. |
 | `-mt7902nobt` | Prevents the kext from writing Bluetooth NVRAM keys at boot. |
@@ -227,7 +228,7 @@ Bluetooth firmware and the HCI link are handled by `SimpleMtkBtFw` and `BlueTool
 
 ### Wi-Fi speed
 * Set your country code (`mt7902-cc=XX`). Without it only channels 1-11 and 36-64 are enabled and DFS/upper 5 GHz channels are unavailable.
-* Use a 5 GHz network with 80 MHz channels. 160 MHz is intentionally off for the MT7902.
+* Use a 5 GHz network with 80 MHz channels. 160 MHz is off by default for the MT7902 (the card is sold as 2x2 AX1800, i.e. 80 MHz). Add `mt7902-160=1` to `boot-args` to advertise 160 MHz; it only takes effect against an access point that offers a 160 MHz channel, and if association or throughput gets worse, remove it.
 * TX aggregation only starts after the access point accepts an ADDBA request, which can take several seconds after joining or after a failed attempt (the retry interval grows up to 30 s). Wait ~30 s before measuring upload speed.
 * `-mt7902nohe` (802.11ac only) is a useful A/B test if 802.11ax throughput is unstable with your access point.
 * If it is still slow, capture `log show --last boot | grep -i mwx` and `ioreg -l -w0 | grep -i mt7902` and open an issue; the radio statistics (TX ring-full, no-TXWI, MCU timeout counters) show whether the limit is in the driver or the air.

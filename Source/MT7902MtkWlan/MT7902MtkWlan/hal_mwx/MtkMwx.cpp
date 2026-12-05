@@ -4132,16 +4132,39 @@ enqueue:
 	}
 
 	s = splnet();
-	while (1) {
-		rv = mwx_dma_tx_enqueue(sc, q, m);
-		if (rv != EBUSY)
-			break;
-		q->mq_wakeme = 1;
-		if (mwx_on_workloop()) {
-			(void)mwx_intr(sc);
-			IODelay(500);
-		} else
-			tsleep_nsec(q, 0, "mwxq", MSEC_TO_NSEC(100));
+	{
+		/*
+		 * Bounded wait for a free MCU ring slot. This loop used to be
+		 * while (1): if the firmware stopped consuming the ring it spun
+		 * here forever (on the shared IO80211 workloop, with the
+		 * interrupt handler polled by hand), freezing Wi-Fi and starving
+		 * everything else scheduled behind it. Give up after about 2 s on
+		 * the workloop (3 s off it); the caller's error path frees the
+		 * mbuf and the command wait slot.
+		 */
+		int waits = 0;
+		const int max_waits = mwx_on_workloop() ? 2000 : 30;
+
+		while (1) {
+			rv = mwx_dma_tx_enqueue(sc, q, m);
+			if (rv != EBUSY)
+				break;
+			if (++waits > max_waits) {
+				MWX_DEV_LOG(sc, "mcu tx ring full for too long, cmd=0x%08x\n", cmd);
+				rv = ETIMEDOUT;
+				break;
+			}
+			q->mq_wakeme = 1;
+			if (mwx_on_workloop()) {
+				(void)mwx_intr(sc);
+				/* spin briefly, then yield the CPU instead of burning it */
+				if (waits < 20)
+					IODelay(500);
+				else
+					IOSleep(1);
+			} else
+				tsleep_nsec(q, 0, "mwxq", MSEC_TO_NSEC(100));
+		}
 	}
 	splx(s);
 	if (rv != 0) {
@@ -4329,13 +4352,25 @@ mwx_mcu_rx_event(struct mwx_softc *sc, struct mbuf *m)
 static int
 mwx_wait_slot_poll(struct mwx_softc *sc, int seq, int timeout_ms)
 {
-	int i, n = timeout_ms * 4;
+	/*
+	 * Poll for the firmware response. Most commands answer within a few
+	 * milliseconds, so spin at 250 us for the first 5 ms (fast path), then
+	 * sleep 1 ms per round. The old code spun at 250 us for the whole
+	 * timeout (up to 3 s) which kept a CPU core and the shared IO80211
+	 * workloop pinned whenever a slow command (scan, firmware load, a
+	 * timed-out command) was pending, stalling other USB/Bluetooth traffic.
+	 */
+	const int spin_rounds = 20;		/* 20 x 250 us = 5 ms */
+	int i, n = spin_rounds + (timeout_ms > 5 ? timeout_ms - 5 : 0);
 
 	for (i = 0; i < n; i++) {
 		(void)mwx_intr(sc);
 		if (sc->sc_mcu_wait[seq].mcu_m != NULL)
 			return 0;
-		IODelay(250);
+		if (i < spin_rounds)
+			IODelay(250);
+		else
+			IOSleep(1);
 	}
 	return EWOULDBLOCK;
 }

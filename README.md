@@ -13,6 +13,7 @@ Native macOS Wi-Fi 6 kernel extension and Bluetooth setup guide for the **MediaT
 | :--- | :--- | :--- |
 | **Wi-Fi (MT7902)** | **Supported** | Native `IO80211` / `Skywalk` integration for macOS Tahoe (26) & Sequoia (15) on AMD Ryzen 7 |
 | **Bluetooth (MT7902)** | **Supported** | Supported via `SimpleMtkBtFw` (MT7902 patched fork) + `SimpleMtkBtPatcher` + `BlueToolFixup` |
+| **AirDrop / AWDL** | **Not supported** | No `awdl0` interface and no AWDL transmit path exist yet (monitor-mode RX research only). See [Known issues](#known-issues--troubleshooting). |
 
 ---
 
@@ -206,6 +207,30 @@ ioreg -l -w0 | grep -E "mt7902-awdl-(mon|frames)"
 ```
 
 Status: untested monitor-mode RX only. There is no `awdl0` interface and no transmit path yet.
+
+---
+
+## Known issues & troubleshooting
+
+> Source layout note: the build (`Source/build-mt7902.sh`) uses `Source/MT7902MtkWlan` and `Source/MT7902AirWiFiLayer`. `Source/YYavicMtkWlan` and `Source/YYavicAirWiFiLayer` are the unmodified upstream copy and are **not** built.
+
+### AirDrop does not work
+AirDrop needs AWDL (Apple Wireless Direct Link): an `awdl0` interface that transmits and receives vendor action frames (PSF/MIF) on the social channels with time-synchronised channel hopping. This kext has none of that yet: only passive AWDL frame counting (`mt7902_awdl=1`). The files listed in `REQUIREMENTS.md` (`AirportMtkAwdlInterface`, `AwdlNeighbors`) are not part of this repository. Until the roadmap item "AWDL: raw TX and the `awdl0` interface" is done, AirDrop (and Sidecar, Universal Control, AirPlay-to-Mac over AWDL) cannot work with this card. Use a network share, iCloud Drive, or a USB drive in the meantime.
+
+### Bluetooth freezes
+Bluetooth firmware and the HCI link are handled by `SimpleMtkBtFw` and `BlueToolFixup`, not by this kext. What this kext does touch:
+* **USB ID personalities in `Info.plist`.** They rewrite the controller's USB ID to `0489:E0D8` so `bluetoothd` accepts it. If `SimpleMtkBtFw` only matches the original ID (for example `13d3:3579`), the rewrite can make it miss the device. Test by removing the `MT7902 Bluetooth ...` / `MT7922 Bluetooth ...` personalities and checking that `SimpleMtkBtFw`'s own plist lists the ID you actually have.
+* **NVRAM keys.** Boot with `-mt7902nobt` to stop the kext writing `bluetoothInternalControllerInfo` / `bluetoothExternalDongleFailed`, and set them in `config.plist` instead (see above).
+* **Workloop stalls (fixed in this revision).** Firmware command waits used to spin a CPU core for up to 3 s and the MCU ring-full wait had no time limit. Both are now bounded and yield the CPU after 5 ms, so a slow or stuck command no longer pins a core and the shared IO80211 workloop.
+* **2.4 GHz coexistence.** There is no Wi-Fi/Bluetooth coexistence handling in this driver. Connect to a **5 GHz** network while using Bluetooth audio or a Bluetooth mouse, and avoid 40 MHz channels on 2.4 GHz.
+* Always **cold boot** (full power-off, not restart) after changing Bluetooth kexts so the chip's firmware state is reset.
+
+### Wi-Fi speed
+* Set your country code (`mt7902-cc=XX`). Without it only channels 1-11 and 36-64 are enabled and DFS/upper 5 GHz channels are unavailable.
+* Use a 5 GHz network with 80 MHz channels. 160 MHz is intentionally off for the MT7902.
+* TX aggregation only starts after the access point accepts an ADDBA request, which can take several seconds after joining or after a failed attempt (the retry interval grows up to 30 s). Wait ~30 s before measuring upload speed.
+* `-mt7902nohe` (802.11ac only) is a useful A/B test if 802.11ax throughput is unstable with your access point.
+* If it is still slow, capture `log show --last boot | grep -i mwx` and `ioreg -l -w0 | grep -i mt7902` and open an issue; the radio statistics (TX ring-full, no-TXWI, MCU timeout counters) show whether the limit is in the driver or the air.
 
 ---
 

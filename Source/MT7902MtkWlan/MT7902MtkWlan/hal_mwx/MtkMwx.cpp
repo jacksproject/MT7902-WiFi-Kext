@@ -1553,6 +1553,83 @@ mwx_scan(struct mwx_softc *sc)
 	return 0;
 }
 
+/*
+ * 160 MHz on by default for the MT7902, with a fallback. It is turned off for
+ * the rest of the boot when a join at 160 MHz fails, or when the link drops
+ * within MWX_160_DROP_NS of a 160 MHz join. mt7902-160=0 turns it off from the
+ * start. The fallback clears the same capability bits as the mt7902-160 cap
+ * block does, so the next join is offered 80 MHz.
+ */
+#define MWX_160_DROP_NS		(10ULL * 1000000000ULL)
+static volatile int	gMwx160Disabled;	/* latched off for this boot */
+static volatile int	gMwx160Trying;		/* AUTH on a 160 MHz BSS, not yet RUN */
+static volatile int	gMwx160Joined;		/* RUN on a 160 MHz BSS */
+static uint64_t		gMwx160JoinNs;		/* when that RUN was reached */
+
+static void
+mwx_160_disable(struct mwx_softc *sc, const char *why)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+
+	if (gMwx160Disabled)
+		return;
+	gMwx160Disabled = 1;
+	gMwx160Trying = 0;
+	gMwx160Joined = 0;
+	ic->ic_vhtcaps &= ~(IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK |
+	    IEEE80211_VHTCAP_SHORT_GI_160);
+	ic->ic_he_cap_elem.phy_cap_info[0] &=
+	    ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G;
+	ic->ic_he_cap_elem.phy_cap_info[4] &=
+	    ~IEEE80211_HE_PHY_CAP4_BEAMFORMEE_MAX_STS_ABOVE_80MHZ_4;
+	ic->ic_he_cap_elem.phy_cap_info[8] &=
+	    ~(IEEE80211_HE_PHY_CAP8_20MHZ_IN_160MHZ_HE_PPDU |
+	    IEEE80211_HE_PHY_CAP8_80MHZ_IN_160MHZ_HE_PPDU);
+	MWX_DEV_LOG(sc, "160 MHz off for this boot: %s\n", why);
+}
+
+static void
+mwx_160_track(struct mwx_softc *sc, enum ieee80211_state ostate,
+    enum ieee80211_state nstate)
+{
+	uint8_t cc = 0;
+	uint64_t now_ns = 0;
+
+	if (gMwx160Disabled)
+		return;
+
+	if (nstate == IEEE80211_S_AUTH) {
+		if (mwx_bss_bw(sc, &cc) == CMD_CBW_160MHZ)
+			gMwx160Trying = 1;
+		return;
+	}
+
+	if (nstate == IEEE80211_S_RUN) {
+		if (ostate != IEEE80211_S_RUN && gMwx160Trying) {
+			gMwx160Trying = 0;
+			gMwx160Joined = 1;
+			absolutetime_to_nanoseconds(mach_absolute_time(),
+			    &gMwx160JoinNs);
+		}
+		return;
+	}
+
+	/* Join at 160 MHz gave up before reaching RUN. */
+	if (gMwx160Trying && (nstate == IEEE80211_S_INIT ||
+	    nstate == IEEE80211_S_SCAN)) {
+		mwx_160_disable(sc, "join failed at 160 MHz");
+		return;
+	}
+
+	/* Link dropped soon after a 160 MHz join. */
+	if (ostate == IEEE80211_S_RUN && gMwx160Joined) {
+		gMwx160Joined = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+		if (now_ns - gMwx160JoinNs < MWX_160_DROP_NS)
+			mwx_160_disable(sc, "link dropped within 10 s of a 160 MHz join");
+	}
+}
+
 int
 mwx_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 {
@@ -1656,6 +1733,8 @@ mwx_newstate_task(void *ptr)
 		mt7921_mcu_set_rts_thresh(sc, 0x92b, 0);
 		break;
 	}
+
+	mwx_160_track(sc, ostate, nstate);
 
 	if (rv)
 		mwx_reset(sc);
@@ -2863,16 +2942,20 @@ mwx_attach(struct device *parent, struct device *self, void *aux)
 	    IEEE80211_HE_PHY_CAP9_NOMIMAL_PKT_PADDING_16US;
 	memset(&ic->ic_he_mcs_nss_supp, 0xff, sizeof(ic->ic_he_mcs_nss_supp));
 	memset(ic->ic_ppe_thres, 0, sizeof(ic->ic_ppe_thres));	/* MCS map: mwx_preinit */
-	/* 160 MHz is MT7922 only (Linux: is_mt7922 in mt7921_init_he_caps and
-	 * mt7921_register_device); MT7921/MT7921K stay at 80 MHz. */
-	/* Boot-arg mt7902-160=1 keeps the 160 MHz capabilities on the MT7902. */
+	/* 160 MHz is MT7922 only in the Linux reference driver (is_mt7922 in
+	 * mt7921_init_he_caps and mt7921_register_device); MT7921/MT7921K stay at
+	 * 80 MHz. The MT7902 keeps 160 MHz on by default, with a per-boot fallback
+	 * (mwx_160_track). Boot-arg mt7902-160=0 turns it off from the start. */
 	{
-	int force160 = 0;
+	int force160 = (sc->sc_hwtype == MWX_HW_MT7902) ? 1 : 0;
+	int b160 = 1;
 	if (sc->sc_hwtype == MWX_HW_MT7902 &&
-	    PE_parse_boot_argn("mt7902-160", &force160, sizeof(force160)) && force160 != 0)
-		MWX_DEV_LOG(sc, "160 MHz forced on via boot-arg mt7902-160\n");
-	else
+	    PE_parse_boot_argn("mt7902-160", &b160, sizeof(b160)))
+		force160 = (b160 != 0);
+	if (gMwx160Disabled)
 		force160 = 0;
+	if (force160 && sc->sc_hwtype == MWX_HW_MT7902)
+		MWX_DEV_LOG(sc, "160 MHz enabled (fallback armed)\n");
 	if (sc->sc_hwtype != MWX_HW_MT7922 && !force160) {
 		ic->ic_vhtcaps &= ~(IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK | IEEE80211_VHTCAP_SHORT_GI_160);
 		ic->ic_he_cap_elem.phy_cap_info[0] &= ~IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_160MHZ_IN_5G;

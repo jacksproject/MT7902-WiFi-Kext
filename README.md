@@ -52,6 +52,7 @@ Add your regulatory country code in `config.plist -> NVRAM -> Add -> 7C436110-AB
 | `-mt7902noverify` | Skips the strict macOS build-number check (for testing newer macOS Tahoe/Sequoia point releases; may kernel panic if `IO80211`/`Skywalk` layouts changed). |
 | `mt7902-160=0` | Turns off the 160 MHz (VHT and HE) capabilities on the MT7902. They are on by default, and a per-boot fallback turns them off automatically after a failed or quickly dropped 160 MHz join. |
 | `mt7902-bcnloss-log=1` | Diagnostic: logs the firmware's beacon-loss events (legacy 0x13, unified 0x0c) with their first 16 bytes, up to 64 per boot, to the kernel log. Does not change connection behaviour. Grep `log show --last boot "beacon-loss"`. |
+| `mt7902-rts=BYTES` | Sets the RTS length threshold (0 to 2347). The default 2347 disables RTS for practical frame sizes. Lower values (for example 500) protect frames in dense or hidden-node environments at the cost of extra overhead. Test with and without, and compare throughput. |
 | `-mt7902notxbatch` | Rings the TX DMA doorbell per packet again instead of once per batch (A/B test if TX stalls under load). |
 | `-mt7902nohe` | Disables Wi-Fi 6 (`802.11ax`) and connects in `802.11ac` mode. |
 | `-mt7902off` | Loads the radio driver only without starting the native macOS Wi-Fi layer. |

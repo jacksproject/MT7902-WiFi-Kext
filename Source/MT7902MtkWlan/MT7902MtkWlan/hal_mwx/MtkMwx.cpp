@@ -1730,7 +1730,17 @@ mwx_newstate_task(void *ptr)
 			rv = mt7921_mcu_set_associated_peer(sc);
 		if (rv)
 			break;
-		mt7921_mcu_set_rts_thresh(sc, 0x92b, 0);
+		{
+			/* RTS length threshold in bytes. Default 2347 (0x92b) disables RTS
+			 * for practical frame sizes. Boot-arg mt7902-rts=<bytes> (0..2347)
+			 * lowers it, e.g. 500 to protect frames in dense or hidden-node
+			 * environments at the cost of extra overhead. */
+			int rts = 2347;
+			PE_parse_boot_argn("mt7902-rts", &rts, sizeof(rts));
+			if (rts < 0 || rts > 2347)
+				rts = 2347;
+			mt7921_mcu_set_rts_thresh(sc, (uint32_t)rts, 0);
+		}
 		break;
 	}
 

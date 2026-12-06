@@ -142,6 +142,12 @@ static volatile int gMwxTrapMode = 1;
 static uint32_t gTxDeq, gTxOk, gTxNoTxwi, gTxRingFull, gTxMapFail, gTxOactSet, gTxRestart, gTxFreeEv, gTxFreed;
 static int32_t gTxwiUse, gTxwiPeak;
 static volatile int gTxBackpressure = 1;
+/* TX doorbell batching: while mwx_start_body fills the ring, mwx_dma_txwi_enqueue
+ * only records that the CPU index changed; one register write follows per batch
+ * (as Linux mt76 does) instead of one per packet. Off: boot-arg -mt7902notxbatch. */
+static int gTxDefer;			/* 1 while mwx_start_body is filling the ring */
+static int gTxDoorbellPending;		/* ring index changed, doorbell not yet written */
+#define MWX_TX_BATCH_MAX	16	/* ring the doorbell at least every 16 packets */
 static volatile uint32_t gMwxPollUs = 2000;	/* MT7902 msi2: MSI veri yolunu tasiyor, yoklama 2 ms guvenlik agi (dbg 22) */
 /* R9T trace29: RX istatistikleri (dbg op 11/12) */
 static uint32_t gRxVht[2][10];	/* R9T trace39: [nss-1][mcs] */
@@ -1269,6 +1275,16 @@ mwx_watchdog(struct ifnet *ifp)
 
 static void mwx_start_body(struct ifnet *ifp);
 
+/* Write the deferred TX doorbell, if any packet was queued since the last one. */
+static void
+mwx_tx_doorbell_flush(struct mwx_softc *sc)
+{
+	if (gTxDoorbellPending) {
+		gTxDoorbellPending = 0;
+		mwx_write(sc, sc->sc_txq.mq_regbase + MT_DMA_CPU_IDX, sc->sc_txq.mq_prod);
+	}
+}
+
 void
 mwx_start(struct ifnet *ifp)
 {
@@ -1289,6 +1305,19 @@ mwx_start_body(struct ifnet *ifp)
 
 	if (!(ifp->if_flags & IFF_RUNNING) || ifq_is_oactive(&ifp->if_snd))
 		return;
+
+	/* Batch the TX doorbell (see gTxDefer); read the boot-arg only once. */
+	static int batch_init, batch_off;
+	if (!batch_init) {
+		uint32_t v = 0;
+		batch_off = PE_parse_boot_argn("-mt7902notxbatch", &v, sizeof(v)) ? 1 : 0;
+		batch_init = 1;
+	}
+	if (!batch_off) {
+		gTxDefer = 1;
+		gTxDoorbellPending = 0;
+	}
+	int pkts = 0;
 
 	for (;;) {
 		/* XXX TODO handle oactive
@@ -1346,8 +1375,19 @@ mwx_start_body(struct ifnet *ifp)
 			continue;
 		}
 
+		if (gTxDefer && ++pkts >= MWX_TX_BATCH_MAX) {
+			mwx_tx_doorbell_flush(sc);
+			pkts = 0;
+		}
+
 		if (ifp->if_flags & IFF_UP)
 			ifp->if_timer = 1;
+	}
+
+	/* every exit from the loop above comes here: ring the doorbell once */
+	if (gTxDefer) {
+		gTxDefer = 0;
+		mwx_tx_doorbell_flush(sc);
 	}
 }
 
@@ -3692,7 +3732,11 @@ mwx_dma_txwi_enqueue(struct mwx_softc *sc, struct mwx_queue *q,
 
 	q->mq_prod = idx;
 
-	mwx_write(sc, q->mq_regbase + MT_DMA_CPU_IDX, q->mq_prod);
+	/* Deferred doorbell: mwx_start_body writes it once per batch. */
+	if (gTxDefer && q == &sc->sc_txq)
+		gTxDoorbellPending = 1;
+	else
+		mwx_write(sc, q->mq_regbase + MT_DMA_CPU_IDX, q->mq_prod);
 
 	return 0;
 }

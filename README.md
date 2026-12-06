@@ -51,6 +51,7 @@ Add your regulatory country code in `config.plist -> NVRAM -> Add -> 7C436110-AB
 | `mt7902-cc=XX` | Sets your ISO 3166 two-letter country/regulatory code (unlocks full 2.4 GHz & 5 GHz channels; without it, only common channels 1–11 and 36–64 are enabled). |
 | `-mt7902noverify` | Skips the strict macOS build-number check (for testing newer macOS Tahoe/Sequoia point releases; may kernel panic if `IO80211`/`Skywalk` layouts changed). |
 | `mt7902-160=1` | Advertises 160 MHz (VHT and HE) on the MT7902, which is off by default. |
+| `-mt7902notxbatch` | Rings the TX DMA doorbell per packet again instead of once per batch (A/B test if TX stalls under load). |
 | `-mt7902nohe` | Disables Wi-Fi 6 (`802.11ax`) and connects in `802.11ac` mode. |
 | `-mt7902off` | Loads the radio driver only without starting the native macOS Wi-Fi layer. |
 | `-mt7902nobt` | Prevents the kext from writing Bluetooth NVRAM keys at boot. |

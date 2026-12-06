@@ -4414,6 +4414,36 @@ mwx_mcu_rx_event(struct mwx_softc *sc, struct mbuf *m)
 		mt7921_mcu_debug_msg_event(dev, skb);
 		break;
 #endif
+	/*
+	 * Beacon-loss diagnostic (boot-arg mt7902-bcnloss-log=1). The firmware's
+	 * beacon-loss events (legacy 0x13, unified 0x0c) are not handled: they
+	 * fall through to the default branch as bad-seq responses and are dropped.
+	 * Log them here without acting on them, to see whether the firmware sends
+	 * them and what the payload looks like.
+	 */
+	case MCU_EVENT_BSS_BEACON_LOSS:
+	case MCU_UNI_EVENT_BSS_BEACON_LOSS: {
+		static int bcnlog = -1;
+		static uint32_t bcnlog_n;
+		if (bcnlog < 0) {
+			int v = 0;
+			bcnlog = (PE_parse_boot_argn("mt7902-bcnloss-log", &v, sizeof(v)) && v != 0);
+		}
+		if (bcnlog && bcnlog_n < 64) {
+			char hex[3 * 16 + 1];
+			size_t n = mbuf_len(m), k, o = 0;
+			const uint8_t *d = mtod(m, const uint8_t *);
+			if (n > 16)
+				n = 16;
+			for (k = 0; k < n && o + 3 <= sizeof(hex); k++)
+				o += snprintf(hex + o, sizeof(hex) - o, "%02x ", d[k]);
+			hex[o] = '\0';
+			bcnlog_n++;
+			MWX_DEV_LOG(sc, "beacon-loss event eid=0x%02x len=%u #%u: %s\n",
+			    rxd_eid, (unsigned)mbuf_len(m), bcnlog_n, hex);
+		}
+		break;
+	}
 	case MCU_EVENT_COREDUMP:
 		/* it makes little sense to write the coredump down */
 		if (!sc->sc_resetting)

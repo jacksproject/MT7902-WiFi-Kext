@@ -257,6 +257,9 @@ struct yy_awdl_snap {
     uint8_t  data[YY_AWDL_SNAP];
 };
 
+#include "awdl_sched.h"
+static struct awdl_sched gYYSched;                  /* PSF-following scheduler (hop mode) */
+static uint32_t gYYMonPubAcc_us;                    /* time since last IORegistry publish */
 static IOSimpleLock *gYYMonLock;
 static struct yy_awdl_snap gYYMonRing[YY_AWDL_RING];
 static uint32_t gYYMonRingN;                        /* total AWDL frames stored */
@@ -309,6 +312,8 @@ static void yy_awdl_mon_hook(void *ctx, const uint8_t *f, uint32_t len, const st
     e->tsf = meta != nullptr ? (uint32_t)meta->tsf : 0;
     e->frame_len = len;
     memcpy(e->data, f, e->len);
+    if (sub == 0 && meta != nullptr)
+        awdl_sched_psf(&gYYSched, meta->channel, meta->tsf != 0, (uint32_t)meta->tsf);
     IOSimpleLockUnlock(gYYMonLock);
 }
 
@@ -373,21 +378,46 @@ static void yy_awdl_mon_timer_action(OSObject *owner, IOTimerEventSource *t)
     MT7902AirWiFiLayer *c = OSDynamicCast(MT7902AirWiFiLayer, owner);
     if (c == nullptr || t == nullptr || gYYMonStopping)
         return;
-    if (gYYMonHopMs != 0 && gYYMonChannel != 0) {
-        static const uint8_t social[3] = { 6, 44, 149 };
+
+    /* Default cadence (no hopping): publish every 2 s, no channel change. */
+    uint32_t dwell_us = 2000u * 1000u;
+
+    if (gYYMonHopMs != 0 && gYYMonLock != nullptr) {
         IOService *r = c->radio();
         if (r != nullptr) {
-            for (int tries = 0; tries < 3; tries++) {
-                struct yy_radio_monitor m = { 1, social[gYYMonHopIdx++ % 3], 0, 0 };
+            uint8_t ch;
+            IOSimpleLockLock(gYYMonLock);
+            ch = awdl_sched_next(&gYYSched, &dwell_us);
+            IOSimpleLockUnlock(gYYMonLock);
+
+            /* mt7902-awdl-hop=MS is a floor on the dwell, so the old fixed
+             * interval still bounds how often the radio is retuned. */
+            uint32_t floor_us = gYYMonHopMs * 1000u;
+            if (dwell_us < floor_us)
+                dwell_us = floor_us;
+
+            if (ch != gYYMonChannel) {
+                struct yy_radio_monitor m = { 1, ch, 0, 0 };
                 if (r->callPlatformFunction(YY_RADIO_FN_MONITOR, false, &m, nullptr, nullptr, nullptr) == kIOReturnSuccess) {
-                    gYYMonChannel = m.channel;
-                    break;              /* channels the radio refuses (regulatory) are skipped */
+                    gYYMonChannel = ch;
+                } else {
+                    /* Regulatory refusal or radio busy: retry soon. The scheduler
+                     * moves to the next scan channel on its next step. */
+                    yy_trace("AWDL-SCHED: tune ch=%u refused\n", ch);
+                    dwell_us = 100u * 1000u;
                 }
             }
         }
     }
-    yy_awdl_mon_publish(c);
-    t->setTimeoutMS(gYYMonHopMs != 0 ? gYYMonHopMs : 2000);
+
+    gYYMonPubAcc_us += dwell_us;
+    if (gYYMonHopMs == 0 || gYYMonPubAcc_us >= 2000u * 1000u) {
+        gYYMonPubAcc_us = 0;
+        yy_awdl_mon_publish(c);
+    }
+
+    uint32_t ms = (dwell_us + 999u) / 1000u;
+    t->setTimeoutMS(ms != 0 ? ms : 1);
 }
 
 static void yy_awdl_mon_start(MT7902AirWiFiLayer *ctrl)
@@ -405,6 +435,7 @@ static void yy_awdl_mon_start(MT7902AirWiFiLayer *ctrl)
     if (gYYMonLock == nullptr)
         return;
     gYYMonStopping = 0;
+    awdl_sched_init(&gYYSched);
     IOReturn hr = r->callPlatformFunction(YY_RADIO_FN_MON_HOOK, false, (void *)yy_awdl_mon_hook, ctrl, nullptr, nullptr);
     gYYMonHookOn = (hr == kIOReturnSuccess);
     yy_trace("AWDL-MON: hook attach = 0x%x\n", hr);
@@ -442,7 +473,8 @@ static void yy_awdl_mon_start(MT7902AirWiFiLayer *ctrl)
             return;
         }
     }
-    gYYMonTimer->setTimeoutMS(gYYMonHopMs != 0 ? gYYMonHopMs : 2000);
+    gYYMonTimer->setTimeoutMS(gYYMonHopMs != 0
+        ? (AWDL_SCAN_PERIODS * AWDL_PSF_NOMINAL_US) / 1000u : 2000u);
 }
 
 static void yy_awdl_mon_stop(MT7902AirWiFiLayer *ctrl)

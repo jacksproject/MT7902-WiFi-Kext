@@ -456,7 +456,12 @@ struct ieee80211_node {
 	/* Timeout handlers which trigger Tx Block Ack negotiation. */
 	CTimeout*		ni_addba_req_to[IEEE80211_NUM_TID];
 	int			ni_addba_req_intval[IEEE80211_NUM_TID];
-#define IEEE80211_ADDBA_REQ_INTVAL_MAX 30	/* in seconds */
+/* Cap on the ADDBA request retry interval, in seconds. The interval starts at
+ * 1 s and grows by 1 s per failed or refused request. The stock cap of 30 s
+ * is only reached after about 30 consecutive failures, and each retry then
+ * waits up to 30 s. A 5 s cap retries sooner against access points that keep
+ * refusing aggregation. */
+#define IEEE80211_ADDBA_REQ_INTVAL_MAX 5
 
 	/* Block Ack records */
 	struct ieee80211_tx_ba	ni_tx_ba[IEEE80211_NUM_TID];

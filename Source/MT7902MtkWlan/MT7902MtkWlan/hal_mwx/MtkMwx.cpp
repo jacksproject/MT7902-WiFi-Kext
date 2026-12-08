@@ -1266,11 +1266,61 @@ mwx_stop(struct ifnet *ifp)
 	splx(s);
 }
 
+/*
+ * TX stall watchdog, boot-arg mt7902-txstall=SEC (0 = off, the default).
+ *
+ * The stock watchdog only clears if_timer and calls ieee80211_watchdog(), so
+ * a TX ring the firmware stops draining is never noticed and the link just
+ * sits there. This counts watchdog ticks on which packets are queued but
+ * mwx_dma_tx_cleanup() reclaimed nothing. After SEC such ticks the radio is
+ * reset through the normal mwx_reset() path (which is guarded against reentry).
+ */
+static uint32_t gTxStallLimit;	/* seconds, 0 = off */
+static int gTxStallInit;
+static uint32_t gTxStallCons;	/* sc_txq.mq_cons at the previous tick */
+static uint32_t gTxStallTicks;
+
+static uint32_t
+mwx_txstall_limit(void)
+{
+	if (!gTxStallInit) {
+		uint32_t v = 0;
+		if (PE_parse_boot_argn("mt7902-txstall", &v, sizeof(v)))
+			gTxStallLimit = (v > 600) ? 600 : v;
+		gTxStallInit = 1;
+	}
+	return gTxStallLimit;
+}
+
 void
 mwx_watchdog(struct ifnet *ifp)
 {
+	struct mwx_softc *sc = (struct mwx_softc *)ifp->if_softc;
+	uint32_t limit;
+
 	ifp->if_timer = 0;
 	ieee80211_watchdog(ifp);
+
+	limit = mwx_txstall_limit();
+	if (limit == 0 || sc == NULL || !(ifp->if_flags & IFF_RUNNING))
+		return;
+
+	if (sc->sc_txq.mq_prod == sc->sc_txq.mq_cons) {	/* nothing in flight */
+		gTxStallTicks = 0;
+		gTxStallCons = sc->sc_txq.mq_cons;
+		return;
+	}
+	if (sc->sc_txq.mq_cons != gTxStallCons) {	/* completions are moving */
+		gTxStallCons = sc->sc_txq.mq_cons;
+		gTxStallTicks = 0;
+	} else if (++gTxStallTicks >= limit) {
+		MWX_DEV_LOG(sc, "TX stalled for %u s (ring cons=%u prod=%u), resetting\n",
+		    limit, sc->sc_txq.mq_cons, sc->sc_txq.mq_prod);
+		gTxStallTicks = 0;
+		mwx_reset(sc);
+		return;
+	}
+	ifp->if_timer = 1;	/* keep ticking while the ring is stuck */
 }
 
 static void mwx_start_body(struct ifnet *ifp);
@@ -1560,7 +1610,24 @@ mwx_scan(struct mwx_softc *sc)
  * start. The fallback clears the same capability bits as the mt7902-160 cap
  * block does, so the next join is offered 80 MHz.
  */
-#define MWX_160_DROP_NS		(10ULL * 1000000000ULL)
+static uint64_t
+mwx_160_drop_ns(void)
+{
+	/* boot-arg mt7902-160-drop=SEC: window after a 160 MHz RUN in which a
+	 * drop turns 160 MHz off. Default 10 s; 0 disables the drop rule (the
+	 * join-failure rule stays on). Capped at 120 s. */
+	static uint64_t ns;
+	static int init;
+	if (!init) {
+		uint32_t s = 10;
+		PE_parse_boot_argn("mt7902-160-drop", &s, sizeof(s));
+		if (s > 120)
+			s = 120;
+		ns = (uint64_t)s * 1000000000ULL;
+		init = 1;
+	}
+	return ns;
+}
 static volatile int	gMwx160Disabled;	/* latched off for this boot */
 static volatile int	gMwx160Trying;		/* AUTH on a 160 MHz BSS, not yet RUN */
 static volatile int	gMwx160Joined;		/* RUN on a 160 MHz BSS */
@@ -1625,7 +1692,7 @@ mwx_160_track(struct mwx_softc *sc, enum ieee80211_state ostate,
 	if (ostate == IEEE80211_S_RUN && gMwx160Joined) {
 		gMwx160Joined = 0;
 		absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
-		if (now_ns - gMwx160JoinNs < MWX_160_DROP_NS)
+		if (mwx_160_drop_ns() != 0 && now_ns - gMwx160JoinNs < mwx_160_drop_ns())
 			mwx_160_disable(sc, "link dropped within 10 s of a 160 MHz join");
 	}
 }

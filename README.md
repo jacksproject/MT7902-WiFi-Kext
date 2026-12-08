@@ -54,6 +54,8 @@ Add your regulatory country code in `config.plist -> NVRAM -> Add -> 7C436110-AB
 | `mt7902-bcnloss-log=1` | Diagnostic: logs the firmware's beacon-loss events (legacy 0x13, unified 0x0c) with their first 16 bytes, up to 64 per boot, to the kernel log. Does not change connection behaviour. Grep `log show --last boot "beacon-loss"`. |
 | `mt7902-rts=BYTES` | Sets the RTS length threshold (0 to 2347). The default 2347 disables RTS for practical frame sizes. Lower values (for example 500) protect frames in dense or hidden-node environments at the cost of extra overhead. Test with and without, and compare throughput. |
 | `-mt7902notxbatch` | Rings the TX DMA doorbell per packet again instead of once per batch (A/B test if TX stalls under load). |
+| `mt7902-txstall=SEC` | Stability: if packets stay queued and the TX ring does not drain for SEC watchdog ticks (about 1 s each), reset the radio. `0` (default) = off, `10` is a reasonable value. Logs `TX stalled` when it fires. |
+| `mt7902-160-drop=SEC` | Stability: window (0 to 120 s, default 10) after a 160 MHz join in which a link drop turns 160 MHz off for the boot. `0` disables the drop rule; the join-failure rule stays on. |
 | `-mt7902nohe` | Disables Wi-Fi 6 (`802.11ax`) and connects in `802.11ac` mode. |
 | `-mt7902off` | Loads the radio driver only without starting the native macOS Wi-Fi layer. |
 | `-mt7902nobt` | Prevents the kext from writing Bluetooth NVRAM keys at boot. |

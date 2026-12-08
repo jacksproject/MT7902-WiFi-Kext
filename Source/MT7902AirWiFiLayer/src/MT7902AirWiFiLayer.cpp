@@ -156,9 +156,6 @@ static void yy_awdl_init_from_boot_args(void)
     if (PE_parse_boot_argn("mt7902_awdl", &awdl_val, sizeof(awdl_val)) && awdl_val != 0) {
         gYYAwdlEnabled = 1;
         yy_trace("AWDL: enabled via boot-arg mt7902_awdl=%d (staging port)\n", awdl_val);
-    } else if (PE_parse_boot_argn("-mt7902awdl", &awdl_val, sizeof(awdl_val))) {
-        gYYAwdlEnabled = 1;
-        yy_trace("AWDL: enabled via boot-arg -mt7902awdl (staging port)\n");
     } else {
         gYYAwdlEnabled = 0;
     }

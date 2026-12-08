@@ -122,13 +122,6 @@
 #define	MT_WTBL_SPE_IDX_SEL		(1U << 6)
 
 #define	MT_WTBL_BASE			0x820d8000
-#if 0
-#define	MT_WTBL_LMAC_ID			GENMASK(14, 8)
-#define	MT_WTBL_LMAC_DW			GENMASK(7, 2)
-#define	MT_WTBL_LMAC_OFFS(_id, _dw)	(MT_WTBL_BASE | \
-					FIELD_PREP(MT_WTBL_LMAC_ID, _id) | \
-					FIELD_PREP(MT_WTBL_LMAC_DW, _dw))
-#endif
 
 #define	MT_WTBLOFF_TOP_RSCR(_band)	MT_BAND_ADDR(_band, 0x9008)
 #define	MT_WTBLOFF_TOP_RSCR_RCPI_MODE_MASK	(0x3U << 30)

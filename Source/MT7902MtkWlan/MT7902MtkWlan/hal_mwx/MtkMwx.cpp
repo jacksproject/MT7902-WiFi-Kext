@@ -1122,12 +1122,6 @@ mwx_init(struct ifnet *ifp)
 	}
 	MWX_DEV_LOG(sc, "init channel domain ok\n");
 
-#if 0
-	/* XXX no channel available yet */
-	rv = mt7921_mcu_set_chan_info(sc, MCU_EXT_CMD_SET_RX_PATH);
-	if (rv)
-		return rv;
-#endif
 
 	if (MWX_IS_7902(sc)) {
 		/* EXPERIMENT: on the MT7902 the firmware raises MCU_CMD STOP_DMA right
@@ -1550,13 +1544,6 @@ mwx_newassoc(struct ieee80211com *ic, struct ieee80211_node *ni, int isnew)
 void
 mwx_node_leave(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
-#if 0
-	struct mwx_softc *sc = (struct mwx_softc *)ic->ic_softc;
-	struct mwx_node *mn = (struct mwx_node *)ni;
-	uint16_t wcid = mn->wcid;
-
-	/* TODO clear WCID */
-#endif
 }
 #endif
 
@@ -3130,17 +3117,6 @@ mwx_activate(struct device *self, int act)
 	return 0;
 }
 
-#if 0
-/* OpenBSD autoconf metadata is replaced by MT7902MtkWlan's IOKit matching path. */
-struct cfdriver mwx_cd = {
-	NULL, "mwx", DV_IFNET
-};
-
-struct cfattach mwx_ca = {
-	sizeof(struct mwx_softc), mwx_match, mwx_attach,
-	NULL, mwx_activate
-};
-#endif
 
 void
 mwx_reset(struct mwx_softc *sc)
@@ -4480,17 +4456,6 @@ mwx_mcu_rx_event(struct mwx_softc *sc, struct mbuf *m)
 	case MCU_EVENT_SCAN_DONE:
 		mt7921_mcu_scan_event(sc, m);
 		break;
-#if 0
-	case MCU_EVENT_BSS_BEACON_LOSS:
-		mt7921_mcu_connection_loss_event(dev, skb);
-		break;
-	case MCU_EVENT_BSS_ABSENCE:
-		mt7921_mcu_bss_event(dev, skb);
-		break;
-	case MCU_EVENT_DBG_MSG:
-		mt7921_mcu_debug_msg_event(dev, skb);
-		break;
-#endif
 	/*
 	 * Beacon-loss diagnostic (boot-arg mt7902-bcnloss-log=1). The firmware's
 	 * beacon-loss events (legacy 0x13, unified 0x0c) are not handled: they
@@ -5411,11 +5376,6 @@ mwx_mac_init(struct mwx_softc *sc)
 
 	/* enable hardware de-agg */
 	mwx_set(sc, MT_MDP_DCR0, MT_MDP_DCR0_DAMSDU_EN);
-#if 0
-	/* not enabled since our stack does not handle 802.3 frames */
-	/* enable hardware rx header translation */
-	mwx_set(sc, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN);
-#endif
 
 	for (i = 0; i < MWX_WTBL_SIZE; i++)
 		mwx_mac_wtbl_update(sc, i);
@@ -6816,18 +6776,6 @@ mt7921_mac_fill_rx(struct mwx_softc *sc, struct mbuf *m,
 	unicast = (rxd3 & MT_RXD3_NORMAL_ADDR_TYPE_MASK) == MT_RXD3_NORMAL_U2M;
 	idx = rxd1 & MT_RXD1_NORMAL_WLAN_IDX_MASK;
 
-#if 0
-	status->wcid = mt7921_rx_get_wcid(dev, idx, unicast);
-	if (status->wcid) {
-		struct mt7921_sta *msta;
-
-		msta = container_of(status->wcid, struct mt7921_sta, wcid);
-		spin_lock_bh(&dev->sta_poll_lock);
-		if (list_empty(&msta->poll_list))
-			list_add_tail(&msta->poll_list, &dev->sta_poll_list);
-		spin_unlock_bh(&dev->sta_poll_lock);
-	}
-#endif
 
 #if NOTYET
 	if ((rxd0 & (MT_RXD0_NORMAL_IP_SUM | MT_RXD0_NORMAL_UDP_TCP_SUM)) ==
@@ -6952,183 +6900,6 @@ mt7921_mac_fill_rx(struct mwx_softc *sc, struct mbuf *m,
 		return -1;
 	}
 
-#if 0
-	if (rxd1 & MT_RXD1_NORMAL_GROUP_4) {
-		uint32_t v0 = le32toh(rxd[0]);
-		uint32_t v2 = le32toh(rxd[2]);
-
-		fc = htole16(FIELD_GET(MT_RXD6_FRAME_CONTROL, v0));
-		seq_ctrl = FIELD_GET(MT_RXD8_SEQ_CTRL, v2);
-		qos_ctl = FIELD_GET(MT_RXD8_QOS_CTL, v2);
-
-		rxd += 4;
-	}
-
-	if (rxd1 & MT_RXD1_NORMAL_GROUP_1) {
-		u8 *data = (u8 *)rxd;
-
-		if (status->flag & RX_FLAG_DECRYPTED) {
-			switch (FIELD_GET(MT_RXD1_NORMAL_SEC_MODE, rxd1)) {
-			case MT_CIPHER_AES_CCMP:
-			case MT_CIPHER_CCMP_CCX:
-			case MT_CIPHER_CCMP_256:
-				insert_ccmp_hdr =
-					(rxd2 & MT_RXD2_NORMAL_FRAG);
-				/* FALLTHROUGH */
-			case MT_CIPHER_TKIP:
-			case MT_CIPHER_TKIP_NO_MIC:
-			case MT_CIPHER_GCMP:
-			case MT_CIPHER_GCMP_256:
-				status->iv[0] = data[5];
-				status->iv[1] = data[4];
-				status->iv[2] = data[3];
-				status->iv[3] = data[2];
-				status->iv[4] = data[1];
-				status->iv[5] = data[0];
-				break;
-			default:
-				break;
-			}
-		}
-		rxd += 4;
-	}
-
-	if (rxd1 & MT_RXD1_NORMAL_GROUP_2) {
-		status->timestamp = le32_to_cpu(rxd[0]);
-		status->flag |= RX_FLAG_MACTIME_START;
-
-		if (!(rxd2 & MT_RXD2_NORMAL_NON_AMPDU)) {
-			status->flag |= RX_FLAG_AMPDU_DETAILS;
-
-			/* all subframes of an A-MPDU have the same timestamp */
-			if (phy->rx_ampdu_ts != status->timestamp) {
-				if (!++phy->ampdu_ref)
-					phy->ampdu_ref++;
-			}
-			phy->rx_ampdu_ts = status->timestamp;
-
-			status->ampdu_ref = phy->ampdu_ref;
-		}
-
-		rxd += 2;
-	}
-
-	/* RXD Group 3 - P-RXV */
-	if (rxd1 & MT_RXD1_NORMAL_GROUP_3) {
-		u8 stbc, gi;
-		u32 v0, v1;
-		bool cck;
-
-		rxv = rxd;
-		rxd += 2;
-
-		v0 = le32_to_cpu(rxv[0]);
-		v1 = le32_to_cpu(rxv[1]);
-
-		if (v0 & MT_PRXV_HT_AD_CODE)
-			status->enc_flags |= RX_ENC_FLAG_LDPC;
-
-		status->chains = mphy->antenna_mask;
-		status->chain_signal[0] = to_rssi(MT_PRXV_RCPI0, v1);
-		status->chain_signal[1] = to_rssi(MT_PRXV_RCPI1, v1);
-		status->chain_signal[2] = to_rssi(MT_PRXV_RCPI2, v1);
-		status->chain_signal[3] = to_rssi(MT_PRXV_RCPI3, v1);
-		status->signal = -128;
-		for (i = 0; i < hweight8(mphy->antenna_mask); i++) {
-			if (!(status->chains & BIT(i)) ||
-			    status->chain_signal[i] >= 0)
-				continue;
-
-			status->signal = max(status->signal,
-					     status->chain_signal[i]);
-		}
-
-		stbc = FIELD_GET(MT_PRXV_STBC, v0);
-		gi = FIELD_GET(MT_PRXV_SGI, v0);
-		cck = false;
-
-		idx = i = FIELD_GET(MT_PRXV_TX_RATE, v0);
-		mode = FIELD_GET(MT_PRXV_TX_MODE, v0);
-
-		switch (mode) {
-		case MT_PHY_TYPE_CCK:
-			cck = true;
-			fallthrough;
-		case MT_PHY_TYPE_OFDM:
-			i = mt76_get_rate(&dev->mt76, sband, i, cck);
-			break;
-		case MT_PHY_TYPE_HT_GF:
-		case MT_PHY_TYPE_HT:
-			status->encoding = RX_ENC_HT;
-			if (i > 31)
-				return -EINVAL;
-			break;
-		case MT_PHY_TYPE_VHT:
-			status->nss =
-				FIELD_GET(MT_PRXV_NSTS, v0) + 1;
-			status->encoding = RX_ENC_VHT;
-			if (i > 9)
-				return -EINVAL;
-			break;
-		case MT_PHY_TYPE_HE_MU:
-		case MT_PHY_TYPE_HE_SU:
-		case MT_PHY_TYPE_HE_EXT_SU:
-		case MT_PHY_TYPE_HE_TB:
-			status->nss =
-				FIELD_GET(MT_PRXV_NSTS, v0) + 1;
-			status->encoding = RX_ENC_HE;
-			i &= GENMASK(3, 0);
-
-			if (gi <= NL80211_RATE_INFO_HE_GI_3_2)
-				status->he_gi = gi;
-
-			status->he_dcm = !!(idx & MT_PRXV_TX_DCM);
-			break;
-		default:
-			return -EINVAL;
-		}
-
-		status->rate_idx = i;
-
-		switch (FIELD_GET(MT_PRXV_FRAME_MODE, v0)) {
-		case IEEE80211_STA_RX_BW_20:
-			break;
-		case IEEE80211_STA_RX_BW_40:
-			if (mode & MT_PHY_TYPE_HE_EXT_SU &&
-			    (idx & MT_PRXV_TX_ER_SU_106T)) {
-				status->bw = RATE_INFO_BW_HE_RU;
-				status->he_ru =
-					NL80211_RATE_INFO_HE_RU_ALLOC_106;
-			} else {
-				status->bw = RATE_INFO_BW_40;
-			}
-			break;
-		case IEEE80211_STA_RX_BW_80:
-			status->bw = RATE_INFO_BW_80;
-			break;
-		case IEEE80211_STA_RX_BW_160:
-			status->bw = RATE_INFO_BW_160;
-			break;
-		default:
-			return -EINVAL;
-		}
-
-		status->enc_flags |= RX_ENC_FLAG_STBC_MASK * stbc;
-		if (mode < MT_PHY_TYPE_HE_SU && gi)
-			status->enc_flags |= RX_ENC_FLAG_SHORT_GI;
-
-		if (rxd1 & MT_RXD1_NORMAL_GROUP_5) {
-			rxd += 18;
-		}
-	}
-
-	amsdu_info = FIELD_GET(MT_RXD4_NORMAL_PAYLOAD_FORMAT, rxd4);
-	status->amsdu = !!amsdu_info;
-	if (status->amsdu) {
-		status->first_amsdu = amsdu_info == MT_RXD4_FIRST_AMSDU_FRAME;
-		status->last_amsdu = amsdu_info == MT_RXD4_LAST_AMSDU_FRAME;
-	}
-#endif
 
 	hdr_gap = num_rxd * sizeof(uint32_t) + 2 * remove_pad;
 	if (mbuf_len(m) < hdr_gap + sizeof(struct ieee80211_frame_min)) {
@@ -7141,35 +6912,6 @@ mt7921_mac_fill_rx(struct mwx_softc *sc, struct mbuf *m,
 		return -1;
 	}
 	m_adj(m, hdr_gap);
-#if 0
-	if (status->amsdu) {
-		memmove(skb->data + 2, skb->data,
-			ieee80211_get_hdrlen_from_skb(skb));
-		skb_pull(skb, 2);
-	}
-
-	struct ieee80211_hdr *hdr;
-
-	if (insert_ccmp_hdr) {
-		u8 key_id = FIELD_GET(MT_RXD1_NORMAL_KEY_ID, rxd1);
-
-		mt76_insert_ccmp_hdr(skb, key_id);
-	}
-
-	hdr = mt76_skb_get_hdr(skb);
-	fc = hdr->frame_control;
-	if (ieee80211_is_data_qos(fc)) {
-		seq_ctrl = le16_to_cpu(hdr->seq_ctrl);
-		qos_ctl = *ieee80211_get_qos_ctl(hdr);
-	}
-
-	if (!status->wcid || !ieee80211_is_data_qos(fc))
-		return 0;
-
-	status->aggr = unicast && !ieee80211_is_qos_nullfunc(fc);
-	status->seqno = IEEE80211_SEQ_TO_SN(seq_ctrl);
-	status->qos_ctl = qos_ctl;
-#endif
 	rxi->rxi_chan = chfnum;
 
 	if (rxi->rxi_flags & IEEE80211_RXI_HWDEC) {

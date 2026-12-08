@@ -12,7 +12,7 @@ Native macOS Wi-Fi 6 kernel extension and Bluetooth setup guide for the **MediaT
 | Component | Status | Notes |
 | :--- | :--- | :--- |
 | **Wi-Fi (MT7902)** | **Supported** | Native `IO80211` / `Skywalk` integration for macOS Tahoe (26) & Sequoia (15) on AMD Ryzen 7 |
-| **Bluetooth (MT7902)** | **Supported** | Supported via `SimpleMtkBtFw` (MT7902 patched fork) + `SimpleMtkBtPatcher` + `BlueToolFixup` |
+| **Bluetooth (MT7902)** | **Supported** | Native macOS Bluetooth: kext USB-ID mask + MT7902 firmware in `/etc/bluetool` + `BlueToolFixup` (no `SimpleMtkBt*` kexts) |
 | **AirDrop / AWDL** | **Not supported** | No `awdl0` interface and no AWDL transmit path exist yet (monitor-mode RX research only). See [Known issues](#known-issues--troubleshooting). |
 
 ---
@@ -120,56 +120,39 @@ Add your regulatory country code in `config.plist -> NVRAM -> Add -> 7C436110-AB
 
 ---
 
-## How to Enable Bluetooth (MT7902 Firmware Setup)
+## How to Enable Bluetooth (native, no SimpleMtkBt kexts)
 
-Because the MT7902's Bluetooth module runs over an internal USB bus (commonly `13d3:3579`, `0489:e0e2`, or `0e8d:7902`), it requires a USB firmware loader alongside `BlueToolFixup.kext`.
+The MT7902's Bluetooth is a separate USB device. `MT7902WiFi.kext` makes it look like `0489:E0D8` (the ID of the MT7922 that macOS's own `bluetoothd` already knows) and writes the two NVRAM values at boot. `bluetoothd` then powers the chip on and downloads the firmware itself from `/etc/bluetool/`. This is the same method as YYavicWiFi. **Do not use `SimpleMtkBtFw.kext` or `SimpleMtkBtPatcher.kext` together with it.**
 
-### Step 1: Verify Your Bluetooth Device ID & USB Mapping
-Before adding kexts, confirm macOS detects the internal Bluetooth USB endpoint:
-1. Open **Hackintool** (under the **USB** tab), **System Information -> USB**, or run in Terminal:
-   ```bash
-   ioreg -p IOUSB -l -w0 | grep -i -E "13d3|0489|0e8d|MediaTek|AzureWave"
-   ```
-2. **Check your USB Port Map:** If the device does not appear at all, make sure the internal USB header/port (often `HS10` or `HS14`) is mapped and set to **Internal (`255` / `0xFF`)** in your `USBMap.kext` or `UTBMap.kext`.
+> Status: this layout is the YYavicWiFi method applied to the MT7902 firmware. It has **not** been tested on MT7902 hardware by the person who assembled it. If it fails, see Troubleshooting below.
 
-### Step 2: Download the Required Kexts
-1. **`Lilu.kext`** (latest release from Acidanthera)
-2. **`BlueToolFixup.kext`** (from Acidanthera's **BrcmPatchRAM** release—required on macOS 12+ so `bluetoothd` initializes third-party controllers)
-3. **`SimpleMtkBtFw.kext`** and **`SimpleMtkBtPatcher.kext`** from the MT7902-patched fork ([jigyanshu-codes/SimpleMtkBtFw](https://github.com/jigyanshu-codes/SimpleMtkBtFw), release `v1.1.1` or newer), which adds `0x7902` (`BT_RAM_CODE_MT7902_1_1_hdr.bin`) firmware support.
-   * *(Tip: If your OEM variant uses a different USB VID/PID than `13d3:3579`, inspect `SimpleMtkBtFw.kext/Contents/Info.plist` under `IOKitPersonalities` and ensure your decimal `idVendor` and `idProduct` match your hardware).*
+### Step 1: Kexts (`EFI/OC/Kexts` and `Kernel -> Add`, in this order)
+1. `MT7902WiFi.kext` (already there for Wi-Fi)
+2. `Lilu.kext`
+3. `BlueToolFixup.kext` from BrcmPatchRAM (2.7.2 tested by YYavicWiFi, **unmodified**)
 
-### Step 3: Configure OpenCore (`config.plist`)
+Remove `SimpleMtkBtFw.kext`, `SimpleMtkBtPatcher.kext`, and the `bluetoothInternalControllerInfo` / `bluetoothExternalDongleFailed` entries from `NVRAM -> Add` / `Delete` (the kext sets them; keeping them is harmless). You can also drop `-btlfxboardid -btlfxallowanyaddr` from `boot-args`.
 
-#### 1. `Kernel -> Add` (Exact Load Order Matters)
-Copy the kexts into `EFI/OC/Kexts/` and ensure they load in this exact order (after `Lilu.kext`):
-1. `Lilu.kext`
-2. `BlueToolFixup.kext`
-3. `SimpleMtkBtFw.kext`
-4. `SimpleMtkBtPatcher.kext`
+### Step 2: Run the setup script once
+Mount your EFI partition (needed on macOS 26), then from this folder:
 
-*(Ensure no conflicting Bluetooth firmware kexts such as `IntelBluetoothFirmware` or `BrcmFirmwareData` are enabled).*
-
-#### 2. `NVRAM -> Add -> 7C436110-AB2A-4BBB-A880-FE41995C9F82`
-Add these two keys so macOS treats the controller as an internal Bluetooth module:
-* `bluetoothInternalControllerInfo` | Type: `Data` | Value: `00000000 00000000 00000000 0000` (14 zero bytes)
-* `bluetoothExternalDongleFailed` | Type: `Data` | Value: `00`
-
-*(Also add `bluetoothInternalControllerInfo` and `bluetoothExternalDongleFailed` under `NVRAM -> Delete -> 7C436110-AB2A-4BBB-A880-FE41995C9F82` so stale values clear on reboot).*
-
-#### 3. `NVRAM -> Add -> 7C436110-AB2A-4BBB-A880-FE41995C9F82 -> boot-args`
-Append the following flags to your existing `boot-args`:
-```text
--btlfxboardid -btlfxallowanyaddr
+```sh
+sudo sh Bluetooth/setup-bluetooth.sh
+# or: sudo sh Bluetooth/setup-bluetooth.sh /Volumes/EFI/EFI/OC/Kexts/BlueToolFixup.kext
 ```
 
-### Step 4: Cold Boot & Verify
-1. **Perform a Cold Boot:** Save `config.plist`, shut down the system completely, disconnect power (or hold the power button for 10 seconds on a laptop) to reset the MediaTek chip's state, and power back on.
-2. **Reset NVRAM** at the OpenCore boot picker if you added the `NVRAM -> Delete` entries.
-3. Verify the Bluetooth firmware loaded in Terminal:
-   ```bash
-   log show --last boot --predicate 'eventMessage contains "SimpleMtkBt"'
-   ioreg -r -c SimpleMtkBtFw -l | grep -i -E "FirmwareLoaded|fw_name"
-   ```
+It installs `BT_RAM_CODE_MT7902_1_1_hdr.bin` to `/etc/bluetool/` under **both** its own name and `BT_RAM_CODE_MT7922_1_1_hdr.bin` (the name `bluetoothd` asks for after the ID mask). Existing files are backed up as `.orig`; `--uninstall` restores them. On **macOS 26** it also makes the one-byte change in BlueToolFixup (`patch-bluetoolfixup.sh`, backup goes to your home folder). On macOS 15 that part is skipped. If you would rather not edit the kext, use the OpenCore `Kernel -> Patch` entry from the YYavicWiFi README instead.
+
+### Step 3: USB map and cold boot
+The Bluetooth USB port must be in your USB map as internal. Then **shut down completely** (cut power for ~30 s), start, and check System Information -> Bluetooth (`Transport: USB`, `State: On`).
+
+### Troubleshooting
+* Check what the kext did: `ioreg -l | grep mt7902-bt` (`=written` on first boot, then `=present`).
+* Your USB ID is not `13D3:3579`? Check `ioreg -p IOUSB -l -w0 | grep -E '"(idVendor|idProduct)"'` (decimal) and add a personality like the `MT7902 Bluetooth 13D3:3579` one in `Source/MT7902MtkWlan/MT7902MtkWlan/Info.plist` (`idVendor`/`idProduct` = yours, merge values `1161`/`57560`), or use a plist-only `MtkBtIdMask.kext`.
+* `bluetoothd` log shows `HCI initialization failed` / firmware errors: check `/etc/bluetool/` has the files and the USB ID is masked.
+* macOS 26, log shows `HCI Transport is set to USB` without `SRS`: the BlueToolFixup byte is not changed yet (rerun the script).
+* **If bluetoothd refuses the MT7902 on this native path** (it may check the chip ID itself), the fallback is the old method: `SimpleMtkBtFw` + `SimpleMtkBtPatcher` (jigyanshu-codes fork) and `-mt7902nobt`; run `sudo sh Bluetooth/setup-bluetooth.sh --uninstall` first.
+* Without `SimpleMtkBtPatcher` there is no AirPods clock fix (AirPods may pause audio) - that patch only exists in the Lilu plugin.
 
 ---
 

@@ -1,6 +1,6 @@
 # MT7902-WiFi-Kext (AMD Ryzen 7 Hackintosh)
 
-Native macOS Wi-Fi 6 kernel extension for the **MediaTek MT7902** wireless card on **AMD Ryzen 7** Hackintosh builds, supporting **macOS Tahoe (26)** and **macOS Sequoia (15)** via OpenCore.
+Native macOS Wi-Fi 6 kernel extension and Bluetooth setup guide for the **MediaTek MT7902** wireless card on **AMD Ryzen 7** Hackintosh builds, supporting **macOS Tahoe (26)** and **macOS Sequoia (15)** via OpenCore.
 
 > **Maintainer:** Shahin Sharkar (`jacksproject`)  
 > **Repository:** [jacksproject/MT7902-WiFi-Kext](https://github.com/jacksproject/MT7902-WiFi-Kext)
@@ -12,6 +12,7 @@ Native macOS Wi-Fi 6 kernel extension for the **MediaTek MT7902** wireless card 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
 | **Wi-Fi (MT7902)** | **Supported** | Native `IO80211` / `Skywalk` integration for macOS Tahoe (26) & Sequoia (15) on AMD Ryzen 7 |
+| **Bluetooth (MT7902)** | **Supported** | Native macOS Bluetooth: kext USB-ID mask + MT7902 firmware in `/etc/bluetool` + `BlueToolFixup` (no `SimpleMtkBt*` kexts) |
 | **AirDrop / AWDL** | **Not supported** | No `awdl0` interface and no AWDL transmit path exist yet (monitor-mode RX research only). See [Known issues](#known-issues--troubleshooting). |
 
 ---
@@ -22,6 +23,8 @@ Native macOS Wi-Fi 6 kernel extension for the **MediaTek MT7902** wireless card 
 
 1. **Radio Driver (`MT7902MtkWlan`)**: Handles MediaTek firmware loading, DMA rings, 802.11 state machine, and Wi-Fi 6 (`802.11ax`) operations.
 2. **Native Wi-Fi Layer (`MT7902AirWiFiLayer`)**: Implements `IO80211Controller`, `IO80211InfraInterface`, and the `IOSkywalkFamily` data path so macOS's native Wi-Fi stack (`airportd`, System Settings, Keychain, auto-join) drives the card directly.
+
+*(Note: On MediaTek MT7902 combo cards, Wi-Fi operates over PCIe while Bluetooth operates over an internal USB interface and uses a separate USB firmware loader.)*
 
 ---
 
@@ -55,6 +58,7 @@ Add your regulatory country code in `config.plist -> NVRAM -> Add -> 7C436110-AB
 | `mt7902-160-drop=SEC` | Stability: window (0 to 120 s, default 10) after a 160 MHz join in which a link drop turns 160 MHz off for the boot. `0` disables the drop rule; the join-failure rule stays on. |
 | `-mt7902nohe` | Disables Wi-Fi 6 (`802.11ax`) and connects in `802.11ac` mode. |
 | `-mt7902off` | Loads the radio driver only without starting the native macOS Wi-Fi layer. |
+| `-mt7902nobt` | Prevents the kext from writing Bluetooth NVRAM keys at boot. |
 | `-mt7902nodrvavail` | Suppresses posting the boot-time driver-available event. |
 | `mt7902-mon=CH` | Experimental (AWDL research): the radio's first enable starts in monitor mode on channel `CH` (AWDL social channels: 6, 44, 149) and logs AWDL frames. Wi-Fi is unusable while monitoring. |
 | `mt7902_awdl=1` | Experimental: enables the AWDL staging code in the native layer (attaches the radio's monitor hook and publishes AWDL counters/frames to IORegistry). Does not create `awdl0` yet. |
@@ -118,6 +122,42 @@ Add your regulatory country code in `config.plist -> NVRAM -> Add -> 7C436110-AB
 
 ---
 
+## How to Enable Bluetooth (native, no SimpleMtkBt kexts)
+
+The MT7902's Bluetooth is a separate USB device. `MT7902WiFi.kext` makes it look like `0489:E0D8` (the ID of the MT7922 that macOS's own `bluetoothd` already knows) and writes the two NVRAM values at boot. `bluetoothd` then powers the chip on and downloads the firmware itself from `/etc/bluetool/`. This is the same method as YYavicWiFi. **Do not use `SimpleMtkBtFw.kext` or `SimpleMtkBtPatcher.kext` together with it.**
+
+> Status: this layout is the YYavicWiFi method applied to the MT7902 firmware. It has **not** been tested on MT7902 hardware by the person who assembled it. If it fails, see Troubleshooting below.
+
+### Step 1: Kexts (`EFI/OC/Kexts` and `Kernel -> Add`, in this order)
+1. `MT7902WiFi.kext` (already there for Wi-Fi)
+2. `Lilu.kext`
+3. `BlueToolFixup.kext` from BrcmPatchRAM (2.7.2 tested by YYavicWiFi, **unmodified**)
+
+Remove `SimpleMtkBtFw.kext`, `SimpleMtkBtPatcher.kext`, and the `bluetoothInternalControllerInfo` / `bluetoothExternalDongleFailed` entries from `NVRAM -> Add` / `Delete` (the kext sets them; keeping them is harmless). You can also drop `-btlfxboardid -btlfxallowanyaddr` from `boot-args`.
+
+### Step 2: Run the setup script once
+Mount your EFI partition (needed on macOS 26), then from this folder:
+
+```sh
+sudo sh Bluetooth/setup-bluetooth.sh
+# or: sudo sh Bluetooth/setup-bluetooth.sh /Volumes/EFI/EFI/OC/Kexts/BlueToolFixup.kext
+```
+
+It installs `BT_RAM_CODE_MT7902_1_1_hdr.bin` to `/etc/bluetool/` under **both** its own name and `BT_RAM_CODE_MT7922_1_1_hdr.bin` (the name `bluetoothd` asks for after the ID mask). Existing files are backed up as `.orig`; `--uninstall` restores them. On **macOS 26** it also makes the one-byte change in BlueToolFixup (`patch-bluetoolfixup.sh`, backup goes to your home folder). On macOS 15 that part is skipped. If you would rather not edit the kext, use the OpenCore `Kernel -> Patch` entry from the YYavicWiFi README instead.
+
+### Step 3: USB map and cold boot
+The Bluetooth USB port must be in your USB map as internal. Then **shut down completely** (cut power for ~30 s), start, and check System Information -> Bluetooth (`Transport: USB`, `State: On`).
+
+### Troubleshooting
+* Check what the kext did: `ioreg -l | grep mt7902-bt` (`=written` on first boot, then `=present`).
+* Your USB ID is not `13D3:3579`? Check `ioreg -p IOUSB -l -w0 | grep -E '"(idVendor|idProduct)"'` (decimal) and add a personality like the `MT7902 Bluetooth 13D3:3579` one in `Source/MT7902MtkWlan/MT7902MtkWlan/Info.plist` (`idVendor`/`idProduct` = yours, merge values `1161`/`57560`), or use a plist-only `MtkBtIdMask.kext`.
+* `bluetoothd` log shows `HCI initialization failed` / firmware errors: check `/etc/bluetool/` has the files and the USB ID is masked.
+* macOS 26, log shows `HCI Transport is set to USB` without `SRS`: the BlueToolFixup byte is not changed yet (rerun the script).
+* **If bluetoothd refuses the MT7902 on this native path** (it may check the chip ID itself), the fallback is the old method: `SimpleMtkBtFw` + `SimpleMtkBtPatcher` (jigyanshu-codes fork) and `-mt7902nobt`; run `sudo sh Bluetooth/setup-bluetooth.sh --uninstall` first.
+* Without `SimpleMtkBtPatcher` there is no AirPods clock fix (AirPods may pause audio) - that patch only exists in the Lilu plugin.
+
+---
+
 ## How to Compile from Source
 
 ### Prerequisites
@@ -166,8 +206,13 @@ Status: untested monitor-mode RX only. There is no `awdl0` interface and no tran
 ### AirDrop does not work
 AirDrop needs AWDL (Apple Wireless Direct Link): an `awdl0` interface that transmits and receives vendor action frames (PSF/MIF) on the social channels with time-synchronised channel hopping. This kext has none of that yet: only passive AWDL frame counting (`mt7902_awdl=1`). The files listed in `REQUIREMENTS.md` (`AirportMtkAwdlInterface`, `AwdlNeighbors`) are not part of this repository. Until the roadmap item "AWDL: raw TX and the `awdl0` interface" is done, AirDrop (and Sidecar, Universal Control, AirPlay-to-Mac over AWDL) cannot work with this card. Use a network share, iCloud Drive, or a USB drive in the meantime.
 
-### Wi-Fi stability
+### Bluetooth freezes
+Bluetooth firmware and the HCI link are handled by `SimpleMtkBtFw` and `BlueToolFixup`, not by this kext. What this kext does touch:
+* **USB ID personalities in `Info.plist`.** They rewrite the controller's USB ID to `0489:E0D8` so `bluetoothd` accepts it. If `SimpleMtkBtFw` only matches the original ID (for example `13d3:3579`), the rewrite can make it miss the device. Test by removing the `MT7902 Bluetooth ...` / `MT7922 Bluetooth ...` personalities and checking that `SimpleMtkBtFw`'s own plist lists the ID you actually have.
+* **NVRAM keys.** Boot with `-mt7902nobt` to stop the kext writing `bluetoothInternalControllerInfo` / `bluetoothExternalDongleFailed`, and set them in `config.plist` instead (see above).
 * **Workloop stalls (fixed in this revision).** Firmware command waits used to spin a CPU core for up to 3 s and the MCU ring-full wait had no time limit. Both are now bounded and yield the CPU after 5 ms, so a slow or stuck command no longer pins a core and the shared IO80211 workloop.
+* **2.4 GHz coexistence.** There is no Wi-Fi/Bluetooth coexistence handling in this driver. Connect to a **5 GHz** network while using Bluetooth audio or a Bluetooth mouse, and avoid 40 MHz channels on 2.4 GHz.
+* Always **cold boot** (full power-off, not restart) after changing Bluetooth kexts so the chip's firmware state is reset.
 
 ### Wi-Fi speed
 * Set your country code (`mt7902-cc=XX`). Without it only channels 1-11 and 36-64 are enabled and DFS/upper 5 GHz channels are unavailable.
@@ -183,6 +228,7 @@ AirDrop needs AWDL (Apple Wireless Direct Link): an `awdl0` interface that trans
 * [x] Bring up MediaTek MT7902 Wi-Fi on AMD Ryzen 7 Hackintosh
 * [x] Support macOS Tahoe (26) & macOS Sequoia (15) native Wi-Fi stack
 * [x] Full `MT7902WiFi` rebrand (`MT7902WiFi.kext`, `mt7902-*` boot-args, build scripts, and GitHub Actions workflow)
+* [x] Document MT7902 Bluetooth setup (`SimpleMtkBtFw` / `SimpleMtkBtPatcher` + `BlueToolFixup`)
 * [x] AWDL: monitor mode + raw RX tap in the radio ABI (7), IORegistry bridge in the layer (untested)
 * [ ] AWDL: raw TX (`yyRadioMonTx`) and the `awdl0` interface
 
@@ -192,6 +238,10 @@ AirDrop needs AWDL (Apple Wireless Direct Link): an `awdl0` interface that trans
 
 * **Maintainer:** **Shahin Sharkar** (`jacksproject`)
 * **Base Bringup:** Special thanks to **[yusufcanyavic/YYavicWiFi](https://github.com/yusufcanyavic/YYavicWiFi)** by Yusufcan Yaviç for the base MT7922 bringup and native `IO80211` / `Skywalk` layer architecture.
+* **Bluetooth Support (`SimpleMtkBt*` & `BlueToolFixup`):**
+  * **[laobamac/SimpleMtkBtFw](https://github.com/laobamac/SimpleMtkBtFw)** (`SimpleMtkBtFw.kext` & `SimpleMtkBtPatcher.kext`) by `laobamac` for the MediaTek USB Bluetooth firmware loader and patcher.
+  * **[jigyanshu-codes/SimpleMtkBtFw](https://github.com/jigyanshu-codes/SimpleMtkBtFw)** by `jigyanshu-codes` for patching `SimpleMtkBtFw` with MediaTek MT7902 (`0x7902`) firmware support.
+  * **Acidanthera** (`BrcmPatchRAM` / `BlueToolFixup.kext` & `Lilu.kext`) for enabling third-party Bluetooth controllers on modern macOS.
 * **Upstream Foundations:** Built upon `SimpleMtkWlan` (laobamac), `zxystd`'s macOS Wi-Fi framework, OpenBSD's `mwx` / `net80211`, and Acidanthera's `MacKernelSDK`.
 
 ---

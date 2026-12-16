@@ -4566,7 +4566,7 @@ mwx_wait_slot_poll(struct mwx_softc *sc, int seq, int timeout_ms)
 	 * sleep 1 ms per round. The old code spun at 250 us for the whole
 	 * timeout (up to 3 s) which kept a CPU core and the shared IO80211
 	 * workloop pinned whenever a slow command (scan, firmware load, a
-	 * timed-out command) was pending, stalling other USB traffic.
+	 * timed-out command) was pending, stalling other USB/Bluetooth traffic.
 	 */
 	const int spin_rounds = 20;		/* 20 x 250 us = 5 ms */
 	int i, n = spin_rounds + (timeout_ms > 5 ? timeout_ms - 5 : 0);

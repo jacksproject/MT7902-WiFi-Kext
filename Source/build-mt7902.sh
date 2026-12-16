@@ -15,8 +15,8 @@ XC=${DEVELOPER_DIR:-$(xcode-select -p)}
 # MacKernelSDK (acidanthera): the copy inside the radio project, or MACKERNELSDK.
 # MT7902_MACOS=26: macOS 26 build (SDK copy sdk26/ with IONetworkController slots
 # 6/7 named as in 26, radio deployment target 11.0 so IOEthernetController's
-# used reserved slots get their real names). MT7902_NOLAYER=1: radio only, without
-# the native IO80211 layer.
+# used reserved slots get their real names). MT7902_NOLAYER=1: radio (+ Bluetooth)
+# only, without the native IO80211 layer.
 MT7902OS=${MT7902_MACOS:-15}
 if [ "$MT7902OS" = 26 ]; then SDKH=${MACKERNELSDK:-$Y/sdk26/MacKernelSDK}/Headers; RDT="MACOSX_DEPLOYMENT_TARGET=11.0"
 else SDKH=${MACKERNELSDK:-$Y/MT7902MtkWlan/MacKernelSDK}/Headers; RDT=""; fi
